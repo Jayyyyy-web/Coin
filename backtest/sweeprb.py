@@ -40,6 +40,8 @@ SPECS = {
     "BTCUSD": SymSpec(point=0.01, tick=0.01, contract=1, spread=20.0),                 # $20 CFD spread
     "ETHUSD": SymSpec(point=0.01, tick=0.01, contract=1, spread=2.0),
 }
+for _s in ("XAUUSD", "NAS100", "EURUSD", "BTCUSD"):
+    SPECS[_s + "_LONG"] = SPECS[_s]
 
 
 @dataclass

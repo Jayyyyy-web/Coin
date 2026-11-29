@@ -82,6 +82,34 @@ def resample(m1: pd.DataFrame, sec: int) -> pd.DataFrame:
                          "c": g["c"].last().values})
 
 
+def load_histdata_long(sym: str) -> pd.DataFrame:
+    """csv/ + csv_long/ (2015-2026), NY wall time. Used only by round-3 long-history checks."""
+    files = sorted(glob.glob(os.path.join(DATA, "histdata", "csv", f"DAT_ASCII_{sym}_M1_*.csv")) +
+                   glob.glob(os.path.join(DATA, "histdata", "csv_long", f"DAT_ASCII_{sym}_M1_*.csv")))
+    df = pd.concat([pd.read_csv(f, sep=";", header=None, names=["t", "o", "h", "l", "c", "v"]) for f in files],
+                   ignore_index=True)
+    t = pd.to_datetime(df["t"], format="%Y%m%d %H%M%S")
+    utc = pd.DatetimeIndex(t + pd.Timedelta(hours=5)).tz_localize("UTC")
+    out = pd.DataFrame({"t": _to_ny_wall(utc), "o": df.o, "h": df.h, "l": df.l, "c": df.c})
+    return out.drop_duplicates("t").sort_values("t").reset_index(drop=True)
+
+
+def load_binance_long(sym: str) -> pd.DataFrame:
+    """data/binance/long (2021-2024) + data/binance (2025-2026)."""
+    a = load_binance(sym)
+    files = sorted(glob.glob(os.path.join(DATA, "binance", "long", f"{sym}-1m-*.csv")))
+    dfs = []
+    for f in files:
+        d = pd.read_csv(f, header=None, usecols=[0, 1, 2, 3, 4, 5], names=["t", "o", "h", "l", "c", "v"])
+        ts = d["t"].astype(np.int64)
+        d["t"] = ts // np.where(ts > 1e14, 1_000_000, 1_000)
+        dfs.append(d)
+    b = pd.concat(dfs, ignore_index=True)
+    utc = pd.DatetimeIndex(pd.to_datetime(b["t"], unit="s")).tz_localize("UTC")
+    b = pd.DataFrame({"t": _to_ny_wall(utc), "o": b.o, "h": b.h, "l": b.l, "c": b.c, "v": b.v})
+    return pd.concat([b, a], ignore_index=True).drop_duplicates("t").sort_values("t").reset_index(drop=True)
+
+
 LOADERS = {
     "EURUSD": lambda: load_histdata("EURUSD"),
     "GBPUSD": lambda: load_histdata("GBPUSD"),
@@ -90,6 +118,10 @@ LOADERS = {
     "US500":  lambda: load_histdata("SPXUSD"),
     "BTCUSD": lambda: load_binance("BTCUSDT"),
     "ETHUSD": lambda: load_binance("ETHUSDT"),
+    "XAUUSD_LONG": lambda: load_histdata_long("XAUUSD"),
+    "NAS100_LONG": lambda: load_histdata_long("NSXUSD"),
+    "EURUSD_LONG": lambda: load_histdata_long("EURUSD"),
+    "BTCUSD_LONG": lambda: load_binance_long("BTCUSDT"),
 }
 
 _cache = {}

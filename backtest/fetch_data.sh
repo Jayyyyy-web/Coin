@@ -29,8 +29,9 @@ for p in EURUSD GBPUSD XAUUSD NSXUSD SPXUSD USDJPY; do
   for m in 01 02 03 04 05 06 07 08 09 10 11; do hd $p 2026$m; done
 done
 
-# long history for the FX-fix study only (kept in csv_long/ so the SweepRB backtest stays 2025-2026)
-for p in EURUSD GBPUSD USDJPY; do
+# long history (kept in csv_long/ so the round-1 SweepRB backtest stays 2025-2026)
+# FX-fix study: EURUSD GBPUSD USDJPY; round 3 (noise area, continuation OOS): NSXUSD SPXUSD XAUUSD
+for p in EURUSD GBPUSD USDJPY NSXUSD SPXUSD XAUUSD; do
   for y in 2015 2016 2017 2018 2019 2020 2021 2022 2023 2024; do hd $p $y csv_long; done
 done
 
@@ -40,5 +41,12 @@ for s in BTCUSDT ETHUSDT; do
     [ -f data/binance/$f ] || curl -sf -o data/binance/$f https://data.binance.vision/data/spot/monthly/klines/$s/1m/$f || echo "fail $f"
     unzip -oq data/binance/$f -d data/binance || true
   done
+done
+# round 3: BTCUSDT 2021-2024 into data/binance/long (used only by the *_LONG loaders)
+mkdir -p data/binance/long
+for ym in 202{1,2,3,4}-{01..12}; do
+  f=BTCUSDT-1m-$ym.zip
+  [ -s data/binance/long/$f ] || curl -sf -m 60 -o data/binance/long/$f https://data.binance.vision/data/spot/monthly/klines/BTCUSDT/1m/$f || echo "fail $f"
+  unzip -oq data/binance/long/$f -d data/binance/long || true
 done
 echo "done"
