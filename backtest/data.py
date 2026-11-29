@@ -38,13 +38,28 @@ def load_histdata(sym: str) -> pd.DataFrame:
     return out.drop_duplicates("t").sort_values("t").reset_index(drop=True)
 
 
+def load_histdata_utc(sym: str, years=None) -> pd.DataFrame:
+    """HistData M1 with true UTC epoch seconds (for the FX-fix study). years: iterable of ints to keep."""
+    files = sorted(glob.glob(os.path.join(DATA, "histdata", "csv", f"DAT_ASCII_{sym}_M1_*.csv")) +
+                   glob.glob(os.path.join(DATA, "histdata", "csv_long", f"DAT_ASCII_{sym}_M1_*.csv")))
+    if years is not None:
+        files = [f for f in files if int(os.path.basename(f).split("_")[-1][:4]) in set(years)]
+    if not files:
+        raise FileNotFoundError(f"no HistData files for {sym}; run fetch_data.sh")
+    df = pd.concat([pd.read_csv(f, sep=";", header=None, names=["t", "o", "h", "l", "c", "v"]) for f in files],
+                   ignore_index=True)
+    t = pd.to_datetime(df["t"], format="%Y%m%d %H%M%S") + pd.Timedelta(hours=5)   # EST(no DST) -> UTC
+    out = pd.DataFrame({"t": t.values.astype("datetime64[s]").astype(np.int64), "o": df.o, "c": df.c})
+    return out.drop_duplicates("t").sort_values("t").reset_index(drop=True)
+
+
 def load_binance(sym: str) -> pd.DataFrame:
     files = sorted(glob.glob(os.path.join(DATA, "binance", f"{sym}-1m-*.csv")))
     if not files:
         raise FileNotFoundError(f"no Binance files for {sym}; run fetch_data.sh")
     dfs = []
     for f in files:
-        d = pd.read_csv(f, header=None, usecols=[0, 1, 2, 3, 4], names=["t", "o", "h", "l", "c"])
+        d = pd.read_csv(f, header=None, usecols=[0, 1, 2, 3, 4, 5], names=["t", "o", "h", "l", "c", "v"])
         if not np.issubdtype(d["t"].dtype, np.number):      # header row in some files
             d = d[pd.to_numeric(d["t"], errors="coerce").notna()].astype(float)
         ts = d["t"].astype(np.int64)
@@ -54,7 +69,7 @@ def load_binance(sym: str) -> pd.DataFrame:
         dfs.append(d)
     df = pd.concat(dfs, ignore_index=True)
     utc = pd.DatetimeIndex(pd.to_datetime(df["t"], unit="s")).tz_localize("UTC")
-    out = pd.DataFrame({"t": _to_ny_wall(utc), "o": df.o, "h": df.h, "l": df.l, "c": df.c})
+    out = pd.DataFrame({"t": _to_ny_wall(utc), "o": df.o, "h": df.h, "l": df.l, "c": df.c, "v": df.v})
     return out.drop_duplicates("t").sort_values("t").reset_index(drop=True)
 
 

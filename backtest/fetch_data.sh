@@ -5,9 +5,9 @@
 # Usage: ./fetch_data.sh            (≈ 2025-01 .. 2026-11, takes ~10 min)
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p data/histdata/csv data/binance
+mkdir -p data/histdata/csv data/histdata/csv_long data/binance
 
-hd() {   # hd PAIR PERIOD   (PERIOD = YYYY for a full past year, YYYYMM for a month)
+hd() {   # hd PAIR PERIOD [DESTDIR]   (PERIOD = YYYY for a full past year, YYYYMM for a month)
   local pair=$1 per=$2 lp url html tk d dm
   lp=$(echo "$pair" | tr 'A-Z' 'a-z')
   if [ ${#per} -eq 4 ]; then url="https://www.histdata.com/download-free-forex-historical-data/?/ascii/1-minute-bar-quotes/$lp/$per"
@@ -19,13 +19,19 @@ hd() {   # hd PAIR PERIOD   (PERIOD = YYYY for a full past year, YYYYMM for a mo
   [ -z "$tk" ] && { echo "skip $pair $per (no token, not published yet?)"; return; }
   curl -s -b /tmp/hd_ck -A "Mozilla/5.0" -e "$url" -X POST https://www.histdata.com/get.php \
        -d "tk=$tk&date=$d&datemonth=$dm&platform=ASCII&timeframe=M1&fxpair=$pair" -o "data/histdata/${pair}_${per}.zip"
-  unzip -oq "data/histdata/${pair}_${per}.zip" '*.csv' -d data/histdata/csv || echo "bad zip $pair $per (retry)"
+  dest=${3:-csv}
+  unzip -oq "data/histdata/${pair}_${per}.zip" '*.csv' -d data/histdata/$dest || echo "bad zip $pair $per (retry)"
   sleep 1
 }
 
-for p in EURUSD GBPUSD XAUUSD NSXUSD SPXUSD; do
+for p in EURUSD GBPUSD XAUUSD NSXUSD SPXUSD USDJPY; do
   hd $p 2025
   for m in 01 02 03 04 05 06 07 08 09 10 11; do hd $p 2026$m; done
+done
+
+# long history for the FX-fix study only (kept in csv_long/ so the SweepRB backtest stays 2025-2026)
+for p in EURUSD GBPUSD USDJPY; do
+  for y in 2015 2016 2017 2018 2019 2020 2021 2022 2023 2024; do hd $p $y csv_long; done
 done
 
 for s in BTCUSDT ETHUSDT; do

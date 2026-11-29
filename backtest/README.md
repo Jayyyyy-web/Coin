@@ -24,11 +24,22 @@ print(metrics(trades))
 
 Symbols: `EURUSD`, `XAUUSD`, `NAS100`, `BTCUSD` (+ `GBPUSD`, `US500`, `ETHUSD` for SMT).
 
+## Round 2: diagnostics + FX fix study (see `FINDINGS_ROUND2.md`)
+
+```bash
+./venv/bin/python diagnostics.py   # ~8 min: round-number, relative-volume, random/opposite/Turtle Soup benchmarks
+./venv/bin/python diag_extra.py    # ~4 min: market-entry random benchmark + half splits of any >=0R cell
+./venv/bin/python fxfix.py         # ~30 s: Tokyo / ECB / London fix legs, 2015-2026
+```
+Outputs: `results/DIAGNOSTICS.md`, `results/FXFIX.md`, `results/diag_*.csv`, `results/fxfix_summary.csv`, SVG charts.
+
 ## Files
 - `sweeprb.py` – line-by-line port of the EA logic + the backtest engine
 - `data.py` – loaders, NY-time conversion, 5m/15m resampling
 - `run_all.py` – runs every configuration, writes `results/`
-- `fetch_data.sh` – downloads the data
+- `fetch_data.sh` – downloads the data (also USDJPY and 2015-2024 FX history for the fix study)
+- `diagnostics.py`, `diag_extra.py` – SweepRB diagnostics (round numbers, relative volume, benchmarks)
+- `fxfix.py` – FX fix reversal study
 - `RESULTS.md` – summary of findings; `results/RESULTS_TABLES.md` – every table
   (monthly breakdown, half-period split, parameter variants, signal funnel)
 - `results/summary.csv`, `results/equity_curves.svg`
