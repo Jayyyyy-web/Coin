@@ -190,20 +190,17 @@ class Trade:
     side: int; signal_time: int; fill_time: int; fill: float; sl0: float; tp: float
     lots: float; risk_money: float; exit_time: int = 0; exit: float = 0.0; pnl: float = 0.0
     reason: str = ""; r: float = 0.0; be: bool = False; balance_after: float = 0.0
+    meta: dict = field(default_factory=dict)
 
 
-def run(sym: str, p: Params, start=None, end=None, verbose=False):
+def run(sym: str, p: Params, start=None, end=None, verbose=False, gen=None, gen_kw=None, seed=0):
+    gen = gen or sweep_signal
+    gen_kw = gen_kw or {}
+    rng = np.random.default_rng(seed)
     spec = SPECS[sym]
     sp = spec.spread * p.spread_mult
-    m1df = load(sym)
-    if start is not None:
-        m1df = m1df[m1df.t >= start]
-    if end is not None:
-        m1df = m1df[m1df.t < end]
-    m1 = Bars(m1df)
-    m5 = Bars(resample(m1df, 300))
-    m15 = Bars(resample(m1df, 900))
-    other = Bars(resample(load(p.smt_symbol), 300)) if p.smt_symbol else None
+    m1, m5, m15 = bars_for(sym, start, end)
+    other = bars_for(p.smt_symbol)[1] if p.smt_symbol else None
     gRS, gRE, gES, gEE = preset_minutes(p)
 
     def NP(x):
@@ -217,7 +214,7 @@ def run(sym: str, p: Params, start=None, end=None, verbose=False):
     last_rb = -1
     session_fills = {}      # eStart -> count of DEAL_ENTRY_IN
     stats = dict(signals=0, placed=0, market=0, expired=0, tp_killed=0, window_killed=0,
-                 sized_out=0, no_conf=0, sweeps=0)
+                 sized_out=0, no_conf=0, sweeps=0, evals=0)
 
     def close(t, px, reason):
         nonlocal pos, balance
@@ -272,68 +269,50 @@ def run(sym: str, p: Params, start=None, end=None, verbose=False):
             if in_win and pending is None and pos is None and session_fills.get(es, 0) < p.max_trades:
                 k = np.searchsorted(m5.t, bucket, "left") - 1        # last closed 5m bar
                 if k >= 0 and m5.t[k] >= es and m5.t[k] != last_rb:
-                    rhl = m5.range_hl(rs, re, 3)
-                    if rhl is not None:
-                        rh, rl = rhl
-                        bo, bh, bl, bc, bt = m5.o[k], m5.h[k], m5.l[k], m5.c[k], m5.t[k]
-                        rng = bh - bl
-                        order = None
-                        if rng > 0:
-                            body_top = max(bo, bc); body_bot = min(bo, bc)
-                            if bh > rh and bc < rh:
-                                stats["sweeps"] += 1
-                                wick = bh - body_top
-                                if wick / rng * 100 >= p.min_wick_pct:
-                                    if confluence(False, body_top, bh, bt, sess, m15, other, t, p):
-                                        last_rb = bt
-                                        entry = body_top + wick * p.entry_wick_pct / 100
-                                        sl = bh + p.sl_buffer_pts * spec.point + sp
-                                        order = (False, entry, sl)
-                                    else:
-                                        stats["no_conf"] += 1
-                            elif bl < rl and bc > rl:
-                                stats["sweeps"] += 1
-                                wick = body_bot - bl
-                                if wick / rng * 100 >= p.min_wick_pct:
-                                    if confluence(True, bl, body_bot, bt, sess, m15, other, t, p):
-                                        last_rb = bt
-                                        entry = body_bot - wick * p.entry_wick_pct / 100
-                                        sl = bl - p.sl_buffer_pts * spec.point
-                                        order = (True, entry, sl)
-                                    else:
-                                        stats["no_conf"] += 1
-                        if order is not None:
-                            stats["signals"] += 1
-                            is_buy, entry, sl = order
-                            entry = NP(entry); sl = NP(sl)
-                            bid, ask = o, o + sp
+                    stats["evals"] += 1
+                    sig = gen(dict(k=k, m5=m5, m15=m15, other=other, sess=sess, t=t, o=o, sp=sp, spec=spec,
+                                   p=p, stats=stats, rng=rng, **gen_kw))
+                    if sig is not None:
+                        last_rb = m5.t[k]
+                        stats["signals"] += 1
+                        is_buy, entry, sl = sig["side"] > 0, sig["entry"], sig["sl"]
+                        meta = sig.get("meta", {})
+                        bid, ask = o, o + sp
+                        if entry is None:                                  # market order
+                            market = True
+                        else:
+                            entry = NP(entry)
                             market = (entry >= ask) if is_buy else (entry <= bid)
-                            fill = (ask if is_buy else bid) if market else entry
-                            ok = not (fill <= sl if is_buy else fill >= sl)
-                            if ok:
-                                risk = abs(fill - sl)
-                                if p.max_sl_pts > 0 and risk / spec.point > p.max_sl_pts:
-                                    ok = False
-                            if ok:
-                                tp = (fill + risk * p.rr if is_buy else fill - risk * p.rr) if p.tp_mode == 0 \
-                                    else (rh if is_buy else rl)
-                                tp = NP(tp)
-                                ok = not (tp <= fill if is_buy else tp >= fill)
-                            if ok:
-                                lots = lots_for(fill, sl)
-                                if lots <= 0:
-                                    stats["sized_out"] += 1; ok = False
-                            if ok:
-                                stats["placed"] += 1
-                                risk_money = lots * abs(fill - sl) * spec.contract
-                                if market:
-                                    stats["market"] += 1
-                                    pos = Trade(1 if is_buy else -1, bt, t, fill, sl, tp, lots, risk_money)
-                                    pos.sl = sl
-                                    session_fills[es] = session_fills.get(es, 0) + 1
-                                else:
-                                    pending = dict(buy=is_buy, entry=entry, sl=sl, tp=tp, lots=lots,
-                                                   setup=t, sig=bt, es=es)
+                        fill = (ask if is_buy else bid) if market else entry
+                        if sig.get("sl_dist") is not None:                 # SL given as a distance from fill
+                            sl = fill - sig["sl_dist"] if is_buy else fill + sig["sl_dist"]
+                        sl = NP(sl)
+                        ok = not (fill <= sl if is_buy else fill >= sl)
+                        if ok:
+                            risk = abs(fill - sl)
+                            if p.max_sl_pts > 0 and risk / spec.point > p.max_sl_pts:
+                                ok = False
+                        if ok:
+                            rh, rl = sig.get("rh", 0.0), sig.get("rl", 0.0)
+                            tp = (fill + risk * p.rr if is_buy else fill - risk * p.rr) if p.tp_mode == 0 \
+                                else (rh if is_buy else rl)
+                            tp = NP(tp)
+                            ok = not (tp <= fill if is_buy else tp >= fill)
+                        if ok:
+                            lots = lots_for(fill, sl)
+                            if lots <= 0:
+                                stats["sized_out"] += 1; ok = False
+                        if ok:
+                            stats["placed"] += 1
+                            risk_money = lots * abs(fill - sl) * spec.contract
+                            if market:
+                                stats["market"] += 1
+                                pos = Trade(1 if is_buy else -1, int(m5.t[k]), t, fill, sl, tp, lots, risk_money)
+                                pos.sl = sl; pos.meta = meta
+                                session_fills[es] = session_fills.get(es, 0) + 1
+                            else:
+                                pending = dict(buy=is_buy, entry=entry, sl=sl, tp=tp, lots=lots,
+                                               setup=t, sig=int(m5.t[k]), es=es, meta=meta)
 
         # ---- intrabar path of this 1m bar (pessimistic ordering)
         fresh = False
@@ -344,7 +323,7 @@ def run(sym: str, p: Params, start=None, end=None, verbose=False):
             if filled:
                 pos = Trade(1 if pb["buy"] else -1, pb["sig"], t, pb["entry"], pb["sl"], pb["tp"], pb["lots"],
                             pb["lots"] * abs(pb["entry"] - pb["sl"]) * spec.contract)
-                pos.sl = pb["sl"]
+                pos.sl = pb["sl"]; pos.meta = pb["meta"]
                 session_fills[pb["es"]] = session_fills.get(pb["es"], 0) + 1
                 pending = None
                 fresh = True
@@ -399,6 +378,137 @@ def confluence(is_buy, zLo, zHi, rb_time, sess, m15, other, now, p):
     if use_zone and htf_zone(m15, now, is_buy, zLo, zHi, p):
         return True
     return False
+
+
+_bars_cache = {}
+
+
+def bars_for(sym, start=None, end=None, m1df=None):
+    key = (sym, start, end)
+    if key not in _bars_cache:
+        if m1df is None:
+            m1df = load(sym)
+            if start is not None: m1df = m1df[m1df.t >= start]
+            if end is not None: m1df = m1df[m1df.t < end]
+        _bars_cache[key] = (Bars(m1df), Bars(resample(m1df, 300)), Bars(resample(m1df, 900)))
+    return _bars_cache[key]
+
+
+def sweep_raw(c):
+    """The EA's rejection-block test on the last closed 5m bar. Returns dict or None."""
+    k, m5, p, spec, sp = c["k"], c["m5"], c["p"], c["spec"], c["sp"]
+    rs, re, es, ee = c["sess"]
+    rhl = m5.range_hl(rs, re, 3)
+    if rhl is None:
+        return None
+    rh, rl = rhl
+    bo, bh, bl, bc, bt = m5.o[k], m5.h[k], m5.l[k], m5.c[k], m5.t[k]
+    rng = bh - bl
+    if rng <= 0:
+        return None
+    body_top = max(bo, bc); body_bot = min(bo, bc)
+    meta = dict(rb_o=bo, rb_h=bh, rb_l=bl, rb_c=bc, rh=rh, rl=rl, es=es)
+    if bh > rh and bc < rh:
+        c["stats"]["sweeps"] += 1
+        wick = bh - body_top
+        if wick / rng * 100 >= p.min_wick_pct:
+            if confluence(False, body_top, bh, bt, c["sess"], c["m15"], c["other"], c["t"], p):
+                return dict(side=-1, entry=body_top + wick * p.entry_wick_pct / 100,
+                            sl=bh + p.sl_buffer_pts * spec.point + sp, rh=rh, rl=rl, meta=meta)
+            c["stats"]["no_conf"] += 1
+    elif bl < rl and bc > rl:
+        c["stats"]["sweeps"] += 1
+        wick = body_bot - bl
+        if wick / rng * 100 >= p.min_wick_pct:
+            if confluence(True, bl, body_bot, bt, c["sess"], c["m15"], c["other"], c["t"], p):
+                return dict(side=1, entry=body_bot - wick * p.entry_wick_pct / 100,
+                            sl=bl - p.sl_buffer_pts * spec.point, rh=rh, rl=rl, meta=meta)
+            c["stats"]["no_conf"] += 1
+    return None
+
+
+def sweep_signal(c):
+    """Default: exactly the EA. Optional filter(c, sig) -> bool in gen_kw."""
+    sig = sweep_raw(c)
+    if sig is not None and c.get("filter") is not None and not c["filter"](c, sig):
+        return None
+    if sig is not None and c.get("mode") == "market":       # same signal, market entry at next open
+        sig = dict(sig, entry=None)
+    if sig is not None and c.get("mode") == "opposite":     # opposite side, market, same risk distance
+        o, sp = c["o"], c["sp"]
+        fill_orig = sig["entry"]
+        dist = abs(fill_orig - sig["sl"])
+        sig = dict(sig, side=-sig["side"], entry=None, sl=None, sl_dist=dist)
+    return sig
+
+
+def random_signal(c):
+    """Random-direction entry on a random 5m bar of the same window, same geometry as the EA
+    (limit at body edge, SL beyond the bar's wick + buffer, TP 2R)."""
+    if c["rng"].random() >= c["q"]:
+        return None
+    k, m5, p, spec, sp = c["k"], c["m5"], c["p"], c["spec"], c["sp"]
+    bo, bh, bl, bc = m5.o[k], m5.h[k], m5.l[k], m5.c[k]
+    if bh - bl <= 0:
+        return None
+    mkt = c.get("market", False)          # True: enter at market at the next open instead of a body-edge limit
+    if c["rng"].random() < 0.5:
+        return dict(side=-1, entry=None if mkt else max(bo, bc), sl=bh + p.sl_buffer_pts * spec.point + sp)
+    return dict(side=1, entry=None if mkt else min(bo, bc), sl=bl - p.sl_buffer_pts * spec.point)
+
+
+def turtle_soup_signal(c):
+    """Failed 20-bar breakout on 5m (Raschke/Connors Turtle Soup, intraday): the bar takes out the prior
+    20-bar extreme (which was set >= 4 bars earlier) and closes back inside -> fade at market."""
+    k, m5, p, spec, sp = c["k"], c["m5"], c["p"], c["spec"], c["sp"]
+    n = c.get("n", 20)
+    if k < n + 1:
+        return None
+    H = m5.h[k - n:k]; L = m5.l[k - n:k]
+    jh = int(np.argmax(H)); jl = int(np.argmin(L))
+    hi, lo = H[jh], L[jl]
+    if m5.h[k] > hi and m5.c[k] < hi and jh <= n - 4:
+        return dict(side=-1, entry=None, sl=m5.h[k] + p.sl_buffer_pts * spec.point + sp)
+    if m5.l[k] < lo and m5.c[k] > lo and jl <= n - 4:
+        return dict(side=1, entry=None, sl=m5.l[k] - p.sl_buffer_pts * spec.point)
+    return None
+
+
+def round_levels_between(a, b, step):
+    """Round levels R with a < R <= b."""
+    if b <= a:
+        return []
+    first = math.floor(a / step + 1e-9) * step + step
+    out = []
+    x = first
+    while x <= b + 1e-12:
+        out.append(x); x += step
+    return out
+
+
+def cascade_signal(c):
+    """Stop-cascade case: the bar breaks the session range level AND its close is beyond a round number
+    that lies beyond the range level. mode='continue' trades with the break, 'fade' against it.
+    Market entry at next open, SL beyond the bar's opposite / far extreme, TP 2R."""
+    k, m5, p, spec, sp = c["k"], c["m5"], c["p"], c["spec"], c["sp"]
+    rs, re, es, ee = c["sess"]
+    rhl = m5.range_hl(rs, re, 3)
+    if rhl is None:
+        return None
+    rh, rl = rhl
+    bo, bh, bl, bc = m5.o[k], m5.h[k], m5.l[k], m5.c[k]
+    step = c["step"]; buf = p.sl_buffer_pts * spec.point
+    up = bh > rh and bc > rh and round_levels_between(rh, bc, step) and bc > bo
+    dn = bl < rl and bc < rl and round_levels_between(-rl, -bc, step) and bc < bo
+    if up:
+        if c["mode"] == "continue":
+            return dict(side=1, entry=None, sl=bl - buf)
+        return dict(side=-1, entry=None, sl=bh + buf + sp)
+    if dn:
+        if c["mode"] == "continue":
+            return dict(side=-1, entry=None, sl=bh + buf + sp)
+        return dict(side=1, entry=None, sl=bl - buf)
+    return None
 
 
 # ------------------------------------------------------------------ metrics
