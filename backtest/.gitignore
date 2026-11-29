@@ -1,0 +1,5 @@
+data/
+results/trades_*.csv
+results/run_log.txt
+results/*.png
+__pycache__/
